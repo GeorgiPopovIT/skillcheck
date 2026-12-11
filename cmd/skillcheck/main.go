@@ -283,87 +283,9 @@ func runScan(jsonOutput, noColor, verbose bool, project string) error {
 	spin.Start("Scanning")
 	for _, ag := range agents {
 		spin.Update("Scanning " + ag.Platform)
-		configPath := filepath.Join(home, ag.ConfigDir)
-		agentResult := &reporter.AgentResult{Platform: ag.Platform, ConfigPath: configPath}
-
-		if ag.Skills != "" {
-			query := buildQuery(ag.Resource, configPath, ag.Skills)
-			if skills := queryResourceList(eng, query); skills != nil {
-				for _, s := range skills {
-					skill := extractMap(s)
-					if skill == nil {
-						continue
-					}
-					sr := checkSkill(client, specs, getString(skill, "name"), getString(skill, "content"), getString(skill, "source"), "")
-					agentResult.Skills = append(agentResult.Skills, sr)
-				}
-
-			}
-		}
-
-		if ag.Plugins != "" {
-			query := buildQuery(ag.Resource, configPath, ag.Plugins)
-			if plugins := queryResourceList(eng, query); plugins != nil {
-				for _, p := range plugins {
-					plugin := extractMap(p)
-					if plugin == nil {
-						continue
-					}
-					agentResult.Plugins = append(agentResult.Plugins, reporter.PluginResult{
-						Name:    getString(plugin, "name"),
-						Version: getString(plugin, "version"),
-						Enabled: getBool(plugin, "enabled"),
-					})
-				}
-
-			}
-		}
-
-		if ag.MCPServers != "" {
-			query := buildQuery(ag.Resource, configPath, ag.MCPServers)
-			if servers := queryResourceList(eng, query); servers != nil {
-				for _, s := range servers {
-					server := extractMap(s)
-					if server == nil {
-						continue
-					}
-					agentResult.MCPServers = append(agentResult.MCPServers, reporter.MCPServerResult{
-						Name:    getString(server, "name"),
-						Command: getString(server, "command"),
-						URL:     getString(server, "url"),
-					})
-				}
-
-			}
-		}
-
-		if ag.Rules != "" {
-			query := buildQuery(ag.Resource, configPath, ag.Rules)
-			if rules := queryResourceList(eng, query); rules != nil {
-				for _, r := range rules {
-					rule := extractMap(r)
-					if rule == nil {
-						continue
-					}
-					content := getString(rule, "content")
-					hash := ""
-					if content != "" {
-						hash = hasher.Content(content)
-					}
-					agentResult.Rules = append(agentResult.Rules, reporter.RuleResult{
-						Name:   getString(rule, "name"),
-						Source: getString(rule, "source"),
-						Hash:   hash,
-					})
-				}
-
-			}
-		}
-
 		// Only include agents that have actual data
-		if len(agentResult.Skills) > 0 || len(agentResult.Plugins) > 0 ||
-			len(agentResult.MCPServers) > 0 || len(agentResult.Rules) > 0 {
-			result.Agents = append(result.Agents, *agentResult)
+		if ar := scanAgent(eng, client, specs, home, ag); !ar.Empty() {
+			result.Agents = append(result.Agents, ar)
 		}
 	}
 
@@ -374,7 +296,7 @@ func runScan(jsonOutput, noColor, verbose bool, project string) error {
 			spin.Stop()
 			return err
 		}
-		if len(pr.Skills) > 0 || len(pr.Rules) > 0 {
+		if !pr.Empty() {
 			result.Agents = append(result.Agents, *pr)
 		}
 	}
@@ -401,18 +323,63 @@ func runScan(jsonOutput, noColor, verbose bool, project string) error {
 	return nil
 }
 
+// scanAgent collects the skills, plugins, MCP servers and rules one agent has
+// installed under home.
+func scanAgent(eng *engine.Engine, client *mondoo.Client, specs *specChecker, home string, ag agentDef) reporter.AgentResult {
+	configPath := filepath.Join(home, ag.ConfigDir)
+	res := reporter.AgentResult{Platform: ag.Platform, ConfigPath: configPath}
+
+	rows := func(field string) []map[string]any {
+		if field == "" {
+			return nil
+		}
+		return queryRows(eng, buildQuery(ag.Resource, configPath, field))
+	}
+
+	for _, skill := range rows(ag.Skills) {
+		res.Skills = append(res.Skills, checkSkill(client, specs,
+			getString(skill, "name"), getString(skill, "content"), getString(skill, "source"), ""))
+	}
+	for _, plugin := range rows(ag.Plugins) {
+		res.Plugins = append(res.Plugins, reporter.PluginResult{
+			Name:    getString(plugin, "name"),
+			Version: getString(plugin, "version"),
+			Enabled: getBool(plugin, "enabled"),
+		})
+	}
+	for _, server := range rows(ag.MCPServers) {
+		res.MCPServers = append(res.MCPServers, reporter.MCPServerResult{
+			Name:    getString(server, "name"),
+			Command: getString(server, "command"),
+			URL:     getString(server, "url"),
+		})
+	}
+	for _, rule := range rows(ag.Rules) {
+		res.Rules = append(res.Rules, reporter.RuleResult{
+			Name:   getString(rule, "name"),
+			Source: getString(rule, "source"),
+			Hash:   hashOrEmpty(getString(rule, "content")),
+		})
+	}
+	return res
+}
+
+// hashOrEmpty hashes content, or returns "" when there is none.
+func hashOrEmpty(content string) string {
+	if content == "" {
+		return ""
+	}
+	return hasher.Content(content)
+}
+
 // checkSkill hashes a skill, looks the hash up in the risk database, and runs
 // the specification checks. archive is the .skill package the skill was read
 // from, if any. Like the rest of the scan it fails open: a skill the database
 // does not know stays "unknown", which never fails the scan.
 func checkSkill(client *mondoo.Client, specs *specChecker, name, content, source, archive string) reporter.SkillResult {
-	hash := ""
-	if content != "" {
-		hash = hasher.Content(content)
-	}
 	sr := reporter.SkillResult{
 		Name:   name,
-		Hash:   hash,
+		Hash:   hashOrEmpty(content),
 		Source: source,
 		Status: "unknown",
 		URL:    client.SkillURL(name),
@@ -422,8 +389,8 @@ func checkSkill(client *mondoo.Client, specs *specChecker, name, content, source
 	} else {
 		sr.Spec = specs.findings(source)
 	}
-	if hash != "" {
-		if resp, _ := client.SearchByHash(hash); resp != nil && len(resp.Reports) > 0 {
+	if sr.Hash != "" {
+		if resp, _ := client.SearchByHash(sr.Hash); resp != nil && len(resp.Reports) > 0 {
 			report := resp.Reports[0]
 			sr.Status = report.Status
 			sr.RiskScore = report.RiskScore
@@ -451,31 +418,19 @@ func scanProject(eng *engine.Engine, client *mondoo.Client, specs *specChecker, 
 	}
 	pr := &reporter.AgentResult{Platform: "Project", ConfigPath: abs}
 
-	for _, s := range queryResourceList(eng, fmt.Sprintf(`agentskills(path: %q).skills { name content path archive }`, abs)) {
-		skill := extractMap(s)
-		if skill == nil {
-			continue
-		}
+	for _, skill := range queryRows(eng, fmt.Sprintf(`agentskills(path: %q).skills { name content path archive }`, abs)) {
 		pr.Skills = append(pr.Skills, checkSkill(client, specs,
 			getString(skill, "name"), getString(skill, "content"), getString(skill, "path"), getString(skill, "archive")))
 	}
 
-	for _, f := range queryResourceList(eng, fmt.Sprintf(`agentinstructions(path: %q).files { path agent content }`, abs)) {
-		file := extractMap(f)
-		if file == nil {
-			continue
-		}
+	for _, file := range queryRows(eng, fmt.Sprintf(`agentinstructions(path: %q).files { path agent content }`, abs)) {
 		path := getString(file, "path")
 		name := path
 		if rel, err := filepath.Rel(abs, path); err == nil {
 			name = rel
 		}
-		hash := ""
-		if content := getString(file, "content"); content != "" {
-			hash = hasher.Content(content)
-		}
 		pr.Rules = append(pr.Rules, reporter.RuleResult{
-			Name: name, Source: path, Hash: hash, Agent: getString(file, "agent"),
+			Name: name, Source: path, Hash: hashOrEmpty(getString(file, "content")), Agent: getString(file, "agent"),
 		})
 	}
 	return pr, nil
@@ -524,50 +479,32 @@ func (c *specChecker) findingsFor(path string) []reporter.SpecFinding {
 	return out
 }
 
-// queryResourceList executes an MQL query that returns a list of resources
-// (e.g., "claude.code.skills") and returns the raw list.
-func queryResourceList(eng *engine.Engine, query string) []interface{} {
+// queryRows executes an MQL query that returns a list of resources
+// (e.g., "claude.code.skills { name }") and returns the entries as maps. A
+// failed query yields no rows: the scan fails open.
+func queryRows(eng *engine.Engine, query string) []map[string]any {
 	rawData, err := eng.ExecSingle(query)
-	if err != nil || rawData == nil || rawData.Value == nil {
+	if err != nil || rawData == nil {
 		return nil
 	}
-	list, ok := rawData.Value.([]interface{})
-	if !ok {
-		return nil
+	list, _ := rawData.Value.([]any)
+	rows := make([]map[string]any, 0, len(list))
+	for _, item := range list {
+		if m, ok := item.(map[string]any); ok {
+			rows = append(rows, m)
+		}
 	}
-	return list
+	return rows
 }
 
-// Helper functions for extracting typed values from maps
-
-func extractMap(v interface{}) map[string]interface{} {
-	m, ok := v.(map[string]interface{})
-	if !ok {
-		return nil
-	}
-	return m
-}
-
-func getString(m map[string]interface{}, key string) string {
-	v, ok := m[key]
-	if !ok || v == nil {
-		return ""
-	}
-	s, ok := v.(string)
-	if !ok {
-		return ""
-	}
+// getString and getBool read a typed value from a row; a missing, nil or
+// differently typed value is the zero value.
+func getString(m map[string]any, key string) string {
+	s, _ := m[key].(string)
 	return s
 }
 
-func getBool(m map[string]interface{}, key string) bool {
-	v, ok := m[key]
-	if !ok || v == nil {
-		return false
-	}
-	b, ok := v.(bool)
-	if !ok {
-		return false
-	}
+func getBool(m map[string]any, key string) bool {
+	b, _ := m[key].(bool)
 	return b
 }

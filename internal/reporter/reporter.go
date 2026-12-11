@@ -3,6 +3,13 @@
 
 package reporter
 
+import "slices"
+
+// Reporter writes scan results to output.
+type Reporter interface {
+	Report(result *ScanResult) error
+}
+
 // ScanResult holds all scan results.
 type ScanResult struct {
 	Agents []AgentResult `json:"agents"`
@@ -16,6 +23,11 @@ type AgentResult struct {
 	Plugins    []PluginResult    `json:"plugins,omitempty"`
 	MCPServers []MCPServerResult `json:"mcpServers,omitempty"`
 	Rules      []RuleResult      `json:"rules,omitempty"`
+}
+
+// Empty reports whether the agent has nothing to report.
+func (a AgentResult) Empty() bool {
+	return len(a.Skills) == 0 && len(a.Plugins) == 0 && len(a.MCPServers) == 0 && len(a.Rules) == 0
 }
 
 // SkillResult holds a single skill's scan result.
@@ -69,60 +81,52 @@ type RuleResult struct {
 	Agent string `json:"agent,omitempty"`
 }
 
+// Skills returns every skill across all agents.
+func (r *ScanResult) Skills() []SkillResult {
+	var all []SkillResult
+	for _, agent := range r.Agents {
+		all = append(all, agent.Skills...)
+	}
+	return all
+}
+
 // HasCriticalOrHigh returns true if any skill has critical or high-severity reports.
 func (r *ScanResult) HasCriticalOrHigh() bool {
-	for _, agent := range r.Agents {
-		for _, skill := range agent.Skills {
-			if skill.TopSeverity == "critical" || skill.TopSeverity == "high" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// TotalSkills returns the total number of skills across all agents.
-func (r *ScanResult) TotalSkills() int {
-	n := 0
-	for _, agent := range r.Agents {
-		n += len(agent.Skills)
-	}
-	return n
-}
-
-// TotalPlugins returns the total number of plugins across all agents.
-func (r *ScanResult) TotalPlugins() int {
-	n := 0
-	for _, agent := range r.Agents {
-		n += len(agent.Plugins)
-	}
-	return n
-}
-
-// TotalMCPServers returns the total number of MCP servers across all agents.
-func (r *ScanResult) TotalMCPServers() int {
-	n := 0
-	for _, agent := range r.Agents {
-		n += len(agent.MCPServers)
-	}
-	return n
-}
-
-// Reporter writes scan results to output.
-type Reporter interface {
-	Report(result *ScanResult) error
+	return slices.ContainsFunc(r.Skills(), func(s SkillResult) bool {
+		return s.TopSeverity == "critical" || s.TopSeverity == "high"
+	})
 }
 
 // SkillsWithSpecFindings returns the number of skills that fail at least one
 // specification check.
 func (r *ScanResult) SkillsWithSpecFindings() int {
 	n := 0
-	for _, agent := range r.Agents {
-		for _, skill := range agent.Skills {
-			if len(skill.Spec) > 0 {
-				n++
-			}
+	for _, s := range r.Skills() {
+		if len(s.Spec) > 0 {
+			n++
 		}
+	}
+	return n
+}
+
+// TotalSkills returns the total number of skills across all agents.
+func (r *ScanResult) TotalSkills() int { return len(r.Skills()) }
+
+// TotalPlugins returns the total number of plugins across all agents.
+func (r *ScanResult) TotalPlugins() int {
+	return r.total(func(a AgentResult) int { return len(a.Plugins) })
+}
+
+// TotalMCPServers returns the total number of MCP servers across all agents.
+func (r *ScanResult) TotalMCPServers() int {
+	return r.total(func(a AgentResult) int { return len(a.MCPServers) })
+}
+
+// total sums count over every agent.
+func (r *ScanResult) total(count func(AgentResult) int) int {
+	n := 0
+	for _, agent := range r.Agents {
+		n += count(agent)
 	}
 	return n
 }

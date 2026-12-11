@@ -63,7 +63,7 @@ func NewClient() *Client {
 // SearchByHash queries the Mondoo database for a skill by its content hash.
 // Returns nil, nil if the hash is not found or the API is unavailable.
 func (c *Client) SearchByHash(hash string) (*SearchResponse, error) {
-	u := fmt.Sprintf("%s%s?q=%s", c.BaseURL, searchPath, url.QueryEscape(hash))
+	u := c.BaseURL + searchPath + "?" + url.Values{"q": {hash}}.Encode()
 
 	resp, err := c.HTTPClient.Get(u)
 	if err != nil {

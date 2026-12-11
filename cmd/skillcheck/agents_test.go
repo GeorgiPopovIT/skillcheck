@@ -32,7 +32,7 @@ func newEngine(t *testing.T) *engine.Engine {
 
 // TestAgentQueriesRun runs every query in `agents` through the embedded engine.
 //
-// The scan fails open: queryResourceList turns a query error into "nothing
+// The scan fails open: queryRows turns a query error into "nothing
 // found", which reports as clean. So a misspelled resource or field, or one
 // renamed by an mql bump, would silently stop the scan from seeing that agent.
 // This test is where such a break shows up instead.
@@ -119,10 +119,10 @@ func TestAgentSkillsAreFound(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			skills := queryResourceList(eng, buildQuery(ag.Resource, configPath, ag.Skills))
+			skills := queryRows(eng, buildQuery(ag.Resource, configPath, ag.Skills))
 			var found map[string]any
-			for _, s := range skills {
-				if m := extractMap(s); m != nil && getString(m, "name") == name {
+			for _, m := range skills {
+				if getString(m, "name") == name {
 					found = m
 				}
 			}
@@ -155,11 +155,11 @@ func TestSpecFindingsOnInstalledSkills(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	skills := queryResourceList(eng, buildQuery("claude.code", configPath, "skills { name description content source }"))
+	skills := queryRows(eng, buildQuery("claude.code", configPath, "skills { name description content source }"))
 	if len(skills) != 1 {
 		t.Fatalf("got %d skills, want 1", len(skills))
 	}
-	source := getString(extractMap(skills[0]), "source")
+	source := getString(skills[0], "source")
 
 	specs := newSpecChecker(eng)
 	got := map[string]string{}
@@ -259,7 +259,7 @@ func TestScanProject(t *testing.T) {
 		if r.Hash == "" {
 			t.Errorf("instruction file %s has no hash", r.Name)
 		}
-		rules = append(rules, r.Name+"="+r.Agent)
+		rules = append(rules, filepath.ToSlash(r.Name)+"="+r.Agent)
 	}
 	sort.Strings(rules)
 	want := []string{".cursor/rules/style.mdc=cursor", "AGENTS.md=", "services/api/CLAUDE.md=claude.code"}

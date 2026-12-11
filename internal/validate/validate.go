@@ -94,20 +94,18 @@ type Result struct {
 
 // Passed reports the number of checks that passed.
 func (r Result) Passed() int {
-	n := 0
-	for _, c := range r.Checks {
-		if c.Pass {
-			n++
-		}
-	}
-	return n
+	return r.count(func(c CheckResult) bool { return c.Pass })
 }
 
 // Warnings reports the number of checks that failed with low severity.
 func (r Result) Warnings() int {
+	return r.count(func(c CheckResult) bool { return c.Warning })
+}
+
+func (r Result) count(match func(CheckResult) bool) int {
 	n := 0
 	for _, c := range r.Checks {
-		if c.Warning {
+		if match(c) {
 			n++
 		}
 	}
@@ -165,22 +163,7 @@ func Run(eng Execer, path string, policies ...string) (Result, error) {
 					Policy: p.UID, Group: g.Title, UID: c.UID, Title: c.Title,
 					Impact: c.Impact, Severity: Severity(c.Impact),
 				}
-				rd, err := eng.Exec(strings.TrimSpace(c.MQL), props)
-				switch {
-				case err != nil:
-					cr.Error = err.Error()
-				case rd == nil:
-					cr.Error = "no result"
-				case rd.Error != nil:
-					cr.Error = rd.Error.Error()
-				default:
-					v, ok := rd.Value.(bool)
-					if ok && v {
-						cr.Pass = true
-					} else if !ok {
-						cr.Error = fmt.Sprintf("check did not evaluate to a boolean (got %T)", rd.Value)
-					}
-				}
+				cr.Pass, cr.Error = evaluate(eng, c.MQL, props)
 				cr.Warning = !cr.Pass && cr.Error == "" && cr.Severity == "low"
 				res.Checks = append(res.Checks, cr)
 			}
@@ -188,4 +171,23 @@ func Run(eng Execer, path string, policies ...string) (Result, error) {
 	}
 
 	return res, nil
+}
+
+// evaluate runs one check's MQL. It passes only on boolean true; errMsg is set
+// when the check could not be evaluated at all.
+func evaluate(eng Execer, mql string, props mqlc.PropsHandler) (pass bool, errMsg string) {
+	rd, err := eng.Exec(strings.TrimSpace(mql), props)
+	switch {
+	case err != nil:
+		return false, err.Error()
+	case rd == nil:
+		return false, "no result"
+	case rd.Error != nil:
+		return false, rd.Error.Error()
+	}
+	v, ok := rd.Value.(bool)
+	if !ok {
+		return false, fmt.Sprintf("check did not evaluate to a boolean (got %T)", rd.Value)
+	}
+	return v, ""
 }

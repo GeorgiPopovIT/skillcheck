@@ -29,8 +29,8 @@ func (r *CLIReporter) Report(result *ScanResult) error {
 
 	fmt.Fprintf(r.Writer, "Detected %d agent(s)\n\n", len(result.Agents))
 
-	for _, agent := range result.Agents {
-		r.printAgent(&agent)
+	for i := range result.Agents {
+		r.printAgent(&result.Agents[i])
 	}
 
 	// Summary
@@ -39,149 +39,153 @@ func (r *CLIReporter) Report(result *ScanResult) error {
 		result.TotalSkills(), result.TotalPlugins(), result.TotalMCPServers())
 	if n := result.SkillsWithSpecFindings(); n > 0 {
 		fmt.Fprintf(r.Writer, "%s %d skill(s) do not follow the Agent Skills specification (https://agentskills.io/specification)\n",
-			r.colorize("!", "yellow"), n)
+			r.st().Warn.Render("!"), n)
 	}
 
 	if result.HasCriticalOrHigh() {
-		fmt.Fprintln(r.Writer, r.colorize("FAIL", "red")+" — critical or high-risk findings detected")
+		fmt.Fprintln(r.Writer, r.st().Bad.Render("FAIL")+" — critical or high-risk findings detected")
 	} else {
-		fmt.Fprintln(r.Writer, r.colorize("PASS", "green")+" — no critical or high-risk findings")
+		fmt.Fprintln(r.Writer, r.st().OK.Render("PASS")+" — no critical or high-risk findings")
 	}
 
 	return nil
 }
 
 func (r *CLIReporter) printAgent(agent *AgentResult) {
-	fmt.Fprintf(r.Writer, "%s %s\n", r.colorize("●", "cyan"), r.colorize(agent.Platform, "bold"))
-	fmt.Fprintf(r.Writer, "  %s\n", r.colorize(agent.ConfigPath, "dim"))
+	st := r.st()
+	fmt.Fprintf(r.Writer, "%s %s\n", st.Accent.Render("●"), st.Bold.Render(agent.Platform))
+	fmt.Fprintf(r.Writer, "  %s\n", st.Dim.Render(agent.ConfigPath))
 
-	if len(agent.Skills) > 0 {
-		fmt.Fprintf(r.Writer, "  Skills (%d):\n", len(agent.Skills))
-		for _, skill := range agent.Skills {
-			icon := r.colorize("✓", "green")
-			if skill.Status == "affected" {
-				icon = r.severityIcon(skill.TopSeverity)
-			}
-			hashSuffix := ""
-			if skill.Hash != "" {
-				hashSuffix = " " + r.colorize(skill.Hash[:12], "dim")
-			}
-			fmt.Fprintf(r.Writer, "    %s %s%s\n", icon, skill.Name, hashSuffix)
-
-			if skill.Status == "affected" {
-				fmt.Fprintf(r.Writer, "      %s %s\n",
-					r.severityBadge(skill.TopSeverity), skill.Summary)
-				if skill.URL != "" {
-					fmt.Fprintf(r.Writer, "      %s\n", r.colorize(skill.URL, "dim"))
-				}
-			} else if r.Verbose && skill.URL != "" {
-				fmt.Fprintf(r.Writer, "      %s\n", r.colorize(skill.URL, "dim"))
-			}
-			for _, f := range skill.Spec {
-				label := f.Severity
-				if f.Warning {
-					label = "warning"
-				}
-				fmt.Fprintf(r.Writer, "      %s %s %s\n",
-					r.colorize("spec", "yellow"), f.Title, r.colorize("("+label+")", "dim"))
-			}
-		}
-	}
-
-	if len(agent.Plugins) > 0 {
-		fmt.Fprintf(r.Writer, "  Plugins (%d):\n", len(agent.Plugins))
-		for _, p := range agent.Plugins {
-			enabled := r.colorize("✓", "green")
-			if !p.Enabled {
-				enabled = r.colorize("○", "dim")
-			}
-			ver := ""
-			if p.Version != "" {
-				ver = " v" + p.Version
-			}
-			fmt.Fprintf(r.Writer, "    %s %s%s\n", enabled, p.Name, ver)
-		}
-	}
-
-	if len(agent.MCPServers) > 0 {
-		fmt.Fprintf(r.Writer, "  MCP Servers (%d):\n", len(agent.MCPServers))
-		for _, s := range agent.MCPServers {
-			detail := s.Command
-			if detail == "" {
-				detail = s.URL
-			}
-			if detail != "" {
-				fmt.Fprintf(r.Writer, "    → %s (%s)\n", s.Name, detail)
-			} else {
-				fmt.Fprintf(r.Writer, "    → %s\n", s.Name)
-			}
-		}
-	}
-
-	if len(agent.Rules) > 0 {
-		fmt.Fprintf(r.Writer, "  Rules (%d):\n", len(agent.Rules))
-		for _, rule := range agent.Rules {
-			hashSuffix := ""
-			if rule.Hash != "" {
-				hashSuffix = " " + r.colorize(rule.Hash[:12], "dim")
-			}
-			agent := ""
-			if rule.Agent != "" {
-				agent = " " + r.colorize("("+rule.Agent+")", "dim")
-			}
-			fmt.Fprintf(r.Writer, "    → %s%s%s\n", rule.Name, agent, hashSuffix)
-		}
-	}
+	r.printSkills(agent.Skills)
+	r.printPlugins(agent.Plugins)
+	r.printMCPServers(agent.MCPServers)
+	r.printRules(agent.Rules)
 
 	fmt.Fprintln(r.Writer)
 }
 
-func (r *CLIReporter) colorize(text, style string) string {
-	if r.styles == nil {
-		r.styles = ui.NewStyles(r.Writer, r.NoColor)
+// shortHash renders the first 12 characters of a hash, dimmed and prefixed
+// with a space, or nothing when there is no hash.
+func (r *CLIReporter) shortHash(hash string) string {
+	if hash == "" {
+		return ""
 	}
-	st := r.styles
-	switch style {
-	case "red":
-		return st.Bad.Render(text)
-	case "green":
-		return st.OK.Render(text)
-	case "yellow":
-		return st.Warn.Render(text)
-	case "cyan":
-		return st.Accent.Render(text)
-	case "bold":
-		return st.Bold.Render(text)
-	case "dim":
-		return st.Dim.Render(text)
-	default:
-		return text
+	return " " + r.st().Dim.Render(hash[:12])
+}
+
+func (r *CLIReporter) printSkills(skills []SkillResult) {
+	if len(skills) == 0 {
+		return
+	}
+	st := r.st()
+	fmt.Fprintf(r.Writer, "  Skills (%d):\n", len(skills))
+	for _, skill := range skills {
+		affected := skill.Status == "affected"
+		icon := st.OK.Render("✓")
+		if affected {
+			icon = r.severityIcon(skill.TopSeverity)
+		}
+		fmt.Fprintf(r.Writer, "    %s %s%s\n", icon, skill.Name, r.shortHash(skill.Hash))
+
+		if affected {
+			fmt.Fprintf(r.Writer, "      %s %s\n", r.severityBadge(skill.TopSeverity), skill.Summary)
+		}
+		if skill.URL != "" && (affected || r.Verbose) {
+			fmt.Fprintf(r.Writer, "      %s\n", st.Dim.Render(skill.URL))
+		}
+		for _, f := range skill.Spec {
+			label := f.Severity
+			if f.Warning {
+				label = "warning"
+			}
+			fmt.Fprintf(r.Writer, "      %s %s %s\n",
+				st.Warn.Render("spec"), f.Title, st.Dim.Render("("+label+")"))
+		}
 	}
 }
 
+func (r *CLIReporter) printPlugins(plugins []PluginResult) {
+	if len(plugins) == 0 {
+		return
+	}
+	st := r.st()
+	fmt.Fprintf(r.Writer, "  Plugins (%d):\n", len(plugins))
+	for _, p := range plugins {
+		enabled := st.OK.Render("✓")
+		if !p.Enabled {
+			enabled = st.Dim.Render("○")
+		}
+		ver := ""
+		if p.Version != "" {
+			ver = " v" + p.Version
+		}
+		fmt.Fprintf(r.Writer, "    %s %s%s\n", enabled, p.Name, ver)
+	}
+}
+
+func (r *CLIReporter) printMCPServers(servers []MCPServerResult) {
+	if len(servers) == 0 {
+		return
+	}
+	fmt.Fprintf(r.Writer, "  MCP Servers (%d):\n", len(servers))
+	for _, s := range servers {
+		detail := s.Command
+		if detail == "" {
+			detail = s.URL
+		}
+		if detail != "" {
+			fmt.Fprintf(r.Writer, "    → %s (%s)\n", s.Name, detail)
+		} else {
+			fmt.Fprintf(r.Writer, "    → %s\n", s.Name)
+		}
+	}
+}
+
+func (r *CLIReporter) printRules(rules []RuleResult) {
+	if len(rules) == 0 {
+		return
+	}
+	fmt.Fprintf(r.Writer, "  Rules (%d):\n", len(rules))
+	for _, rule := range rules {
+		agent := ""
+		if rule.Agent != "" {
+			agent = " " + r.st().Dim.Render("("+rule.Agent+")")
+		}
+		fmt.Fprintf(r.Writer, "    → %s%s%s\n", rule.Name, agent, r.shortHash(rule.Hash))
+	}
+}
+
+// st returns the styles for the report's writer, created on first use.
+func (r *CLIReporter) st() *ui.Styles {
+	if r.styles == nil {
+		r.styles = ui.NewStyles(r.Writer, r.NoColor)
+	}
+	return r.styles
+}
+
 func (r *CLIReporter) severityIcon(severity string) string {
+	st := r.st()
 	switch severity {
-	case "critical":
-		return r.colorize("✗", "red")
-	case "high":
-		return r.colorize("✗", "red")
+	case "critical", "high":
+		return st.Bad.Render("✗")
 	case "medium":
-		return r.colorize("!", "yellow")
+		return st.Warn.Render("!")
 	case "low":
-		return r.colorize("~", "yellow")
+		return st.Warn.Render("~")
 	default:
-		return r.colorize("✓", "green")
+		return st.OK.Render("✓")
 	}
 }
 
 func (r *CLIReporter) severityBadge(severity string) string {
-	upper := strings.ToUpper(severity)
+	badge := "[" + strings.ToUpper(severity) + "]"
+	st := r.st()
 	switch severity {
 	case "critical", "high":
-		return r.colorize("["+upper+"]", "red")
+		return st.Bad.Render(badge)
 	case "medium", "low":
-		return r.colorize("["+upper+"]", "yellow")
+		return st.Warn.Render(badge)
 	default:
-		return "[" + upper + "]"
+		return badge
 	}
 }
